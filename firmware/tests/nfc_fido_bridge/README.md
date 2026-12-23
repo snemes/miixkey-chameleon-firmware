@@ -1,6 +1,6 @@
 # NFC FIDO bridge regression tests
 
-These tests link the real `application/src/urat_esp/nfc_fido_bridge.c` against
+These tests link the real `application/src/uart_esp/nfc_fido_bridge.c` against
 minimal RF, device-mode, clock and Nordic SDK stubs. They call public APIs and
 inspect UART payloads and RF calls. The critical-section macros have the same
 lexical scope as the SDK's SoftDevice macros.

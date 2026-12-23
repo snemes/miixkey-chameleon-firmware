@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "app_error.h"
+#include "app_util_platform.h"
 #include "ble_hids.h"
 #include "ble_srv_common.h"
 #include "nrf_error.h"
@@ -65,6 +66,9 @@ static uint8_t m_report_queue[HID_REPORT_QUEUE_SIZE][BLE_HID_KEYBOARD_REPORT_SIZ
 static uint8_t m_queue_head;
 static uint8_t m_queue_tail;
 static uint8_t m_queue_count;
+static uint32_t m_queue_generation;
+static bool m_flushing;
+static bool m_flush_pending;
 static uint16_t m_conn_handle = BLE_CONN_HANDLE_INVALID;
 static bool m_enabled;
 static bool m_pairing_allowed;
@@ -76,13 +80,14 @@ static bool m_initialized;
 static uint8_t m_protocol_mode = HID_PROTOCOL_MODE_REPORT;
 static uint8_t m_led_state;
 
-static void queue_clear(void) {
+static void queue_clear_locked(void) {
     m_queue_head = 0u;
     m_queue_tail = 0u;
     m_queue_count = 0u;
+    m_queue_generation++;
 }
 
-static bool queue_push(const uint8_t report[BLE_HID_KEYBOARD_REPORT_SIZE]) {
+static bool queue_push_locked(const uint8_t report[BLE_HID_KEYBOARD_REPORT_SIZE]) {
     if (m_queue_count >= HID_REPORT_QUEUE_SIZE) {
         return false;
     }
@@ -92,7 +97,7 @@ static bool queue_push(const uint8_t report[BLE_HID_KEYBOARD_REPORT_SIZE]) {
     return true;
 }
 
-static void queue_pop(void) {
+static void queue_pop_locked(void) {
     if (m_queue_count == 0u) {
         return;
     }
@@ -100,37 +105,97 @@ static void queue_pop(void) {
     m_queue_count--;
 }
 
-static bool notifications_ready(void) {
+static bool notifications_ready_locked(void) {
     return m_protocol_mode == HID_PROTOCOL_MODE_BOOT
                ? m_boot_notifications_enabled
                : m_report_notifications_enabled;
 }
 
-static bool transport_ready(void) {
+static bool transport_ready_locked(void) {
     return m_conn_handle != BLE_CONN_HANDLE_INVALID && m_encrypted &&
-           notifications_ready() && !m_suspended;
+           notifications_ready_locked() && !m_suspended;
 }
 
-static uint32_t send_one(uint8_t *report) {
-    if (m_protocol_mode == HID_PROTOCOL_MODE_BOOT) {
+static uint32_t send_one(uint8_t *report, uint16_t conn_handle, uint8_t protocol_mode) {
+    if (protocol_mode == HID_PROTOCOL_MODE_BOOT) {
         return ble_hids_boot_kb_inp_rep_send(&m_hids,
                                              BLE_HID_KEYBOARD_REPORT_SIZE,
-                                             report, m_conn_handle);
+                                             report, conn_handle);
     }
     return ble_hids_inp_rep_send(&m_hids, HID_INPUT_REPORT_INDEX,
                                  BLE_HID_KEYBOARD_REPORT_SIZE, report,
-                                 m_conn_handle);
+                                 conn_handle);
 }
 
 static ble_hid_keyboard_result_t flush_queue(void) {
-    if (!transport_ready()) {
+    bool ready = false;
+    bool already_flushing = false;
+    CRITICAL_REGION_ENTER();
+    ready = transport_ready_locked();
+    if (ready) {
+        if (m_flushing) {
+            m_flush_pending = true;
+            already_flushing = true;
+        } else {
+            m_flushing = true;
+        }
+    }
+    CRITICAL_REGION_EXIT();
+
+    if (!ready) {
         return BLE_HID_KEYBOARD_INVALID_STATE;
     }
+    if (already_flushing) {
+        return BLE_HID_KEYBOARD_OK;
+    }
 
-    while (m_queue_count != 0u) {
-        uint32_t err = send_one(m_report_queue[m_queue_head]);
+    while (true) {
+        uint8_t report[BLE_HID_KEYBOARD_REPORT_SIZE];
+        uint16_t conn_handle = BLE_CONN_HANDLE_INVALID;
+        uint8_t protocol_mode = HID_PROTOCOL_MODE_REPORT;
+        uint32_t generation = 0u;
+        bool has_item = false;
+
+        CRITICAL_REGION_ENTER();
+        m_flush_pending = false;
+        ready = transport_ready_locked();
+        if (!ready || m_queue_count == 0u) {
+            m_flushing = false;
+        } else {
+            has_item = true;
+            memcpy(report, m_report_queue[m_queue_head], sizeof(report));
+            conn_handle = m_conn_handle;
+            protocol_mode = m_protocol_mode;
+            generation = m_queue_generation;
+        }
+        CRITICAL_REGION_EXIT();
+
+        if (!ready) {
+            return BLE_HID_KEYBOARD_INVALID_STATE;
+        }
+        if (!has_item) {
+            return BLE_HID_KEYBOARD_OK;
+        }
+
+        /* SoftDevice SVCs must be invoked outside CRITICAL_REGION_ENTER(). */
+        uint32_t err = send_one(report, conn_handle, protocol_mode);
+
+        bool retry_loop = false;
+        CRITICAL_REGION_ENTER();
         if (err == NRF_SUCCESS) {
-            queue_pop();
+            if (generation == m_queue_generation) {
+                queue_pop_locked();
+            }
+            retry_loop = true;
+        } else if ((err == NRF_ERROR_RESOURCES || err == NRF_ERROR_BUSY) && m_flush_pending) {
+            retry_loop = true;
+        } else {
+            m_flushing = false;
+            m_flush_pending = false;
+        }
+        CRITICAL_REGION_EXIT();
+
+        if (retry_loop) {
             continue;
         }
         if (err == NRF_ERROR_RESOURCES || err == NRF_ERROR_BUSY) {
@@ -142,7 +207,6 @@ static ble_hid_keyboard_result_t flush_queue(void) {
         NRF_LOG_ERROR("HID report send failed: 0x%08x", err);
         return BLE_HID_KEYBOARD_INTERNAL_ERROR;
     }
-    return BLE_HID_KEYBOARD_OK;
 }
 
 static void hids_error_handler(uint32_t error) {
@@ -153,6 +217,7 @@ static void hids_evt_handler(ble_hids_t *hids, ble_hids_evt_t *event) {
     (void)hids;
     switch (event->evt_type) {
         case BLE_HIDS_EVT_NOTIF_ENABLED:
+            CRITICAL_REGION_ENTER();
             if (event->params.notification.char_id.uuid == BLE_UUID_REPORT_CHAR &&
                     event->params.notification.char_id.rep_type == BLE_HIDS_REP_TYPE_INPUT &&
                     event->params.notification.char_id.rep_index == HID_INPUT_REPORT_INDEX) {
@@ -161,9 +226,11 @@ static void hids_evt_handler(ble_hids_t *hids, ble_hids_evt_t *event) {
                        BLE_UUID_BOOT_KEYBOARD_INPUT_REPORT_CHAR) {
                 m_boot_notifications_enabled = true;
             }
+            CRITICAL_REGION_EXIT();
             (void)flush_queue();
             break;
         case BLE_HIDS_EVT_NOTIF_DISABLED:
+            CRITICAL_REGION_ENTER();
             if (event->params.notification.char_id.uuid == BLE_UUID_REPORT_CHAR &&
                     event->params.notification.char_id.rep_type == BLE_HIDS_REP_TYPE_INPUT &&
                     event->params.notification.char_id.rep_index == HID_INPUT_REPORT_INDEX) {
@@ -172,27 +239,38 @@ static void hids_evt_handler(ble_hids_t *hids, ble_hids_evt_t *event) {
                        BLE_UUID_BOOT_KEYBOARD_INPUT_REPORT_CHAR) {
                 m_boot_notifications_enabled = false;
             }
+            CRITICAL_REGION_EXIT();
             break;
         case BLE_HIDS_EVT_HOST_SUSP:
+            CRITICAL_REGION_ENTER();
             m_suspended = true;
+            CRITICAL_REGION_EXIT();
             break;
         case BLE_HIDS_EVT_HOST_EXIT_SUSP:
+            CRITICAL_REGION_ENTER();
             m_suspended = false;
+            CRITICAL_REGION_EXIT();
             (void)flush_queue();
             break;
         case BLE_HIDS_EVT_BOOT_MODE_ENTERED:
+            CRITICAL_REGION_ENTER();
             m_protocol_mode = HID_PROTOCOL_MODE_BOOT;
+            CRITICAL_REGION_EXIT();
             (void)flush_queue();
             break;
         case BLE_HIDS_EVT_REPORT_MODE_ENTERED:
+            CRITICAL_REGION_ENTER();
             m_protocol_mode = HID_PROTOCOL_MODE_REPORT;
+            CRITICAL_REGION_EXIT();
             (void)flush_queue();
             break;
         case BLE_HIDS_EVT_REP_CHAR_WRITE:
             if (event->params.char_write.char_id.rep_type == BLE_HIDS_REP_TYPE_OUTPUT &&
                 event->params.char_write.char_id.rep_index == HID_OUTPUT_REPORT_INDEX &&
                 event->params.char_write.len > 0u) {
+                CRITICAL_REGION_ENTER();
                 m_led_state = event->params.char_write.data[0];
+                CRITICAL_REGION_EXIT();
             }
             break;
         default:
@@ -252,8 +330,12 @@ void ble_hid_keyboard_init(void) {
         m_initialized = false;
         return;
     }
+    CRITICAL_REGION_ENTER();
     m_initialized = true;
-    queue_clear();
+    m_flushing = false;
+    m_flush_pending = false;
+    queue_clear_locked();
+    CRITICAL_REGION_EXIT();
 }
 
 static bool cccd_notifications_enabled(uint16_t conn_handle, uint16_t handle) {
@@ -267,10 +349,17 @@ void ble_hid_keyboard_restore_notifications(uint16_t conn_handle) {
     if (!m_initialized || conn_handle == BLE_CONN_HANDLE_INVALID || conn_handle != m_conn_handle) {
         return;
     }
-    m_report_notifications_enabled = cccd_notifications_enabled(conn_handle,
+    bool report_enabled = cccd_notifications_enabled(conn_handle,
         m_hids.inp_rep_array[HID_INPUT_REPORT_INDEX].char_handles.cccd_handle);
-    m_boot_notifications_enabled = cccd_notifications_enabled(conn_handle,
+    bool boot_enabled = cccd_notifications_enabled(conn_handle,
         m_hids.boot_kb_inp_rep_handles.cccd_handle);
+
+    CRITICAL_REGION_ENTER();
+    if (conn_handle == m_conn_handle) {
+        m_report_notifications_enabled = report_enabled;
+        m_boot_notifications_enabled = boot_enabled;
+    }
+    CRITICAL_REGION_EXIT();
     (void)flush_queue();
 }
 
@@ -281,29 +370,37 @@ void ble_hid_keyboard_on_ble_evt(ble_evt_t const *event) {
 
     switch (event->header.evt_id) {
         case BLE_GAP_EVT_CONNECTED:
+            CRITICAL_REGION_ENTER();
             m_conn_handle = event->evt.gap_evt.conn_handle;
             m_encrypted = false;
             m_report_notifications_enabled = false;
             m_boot_notifications_enabled = false;
             m_suspended = false;
             m_protocol_mode = HID_PROTOCOL_MODE_REPORT;
-            queue_clear();
+            queue_clear_locked();
+            CRITICAL_REGION_EXIT();
             break;
         case BLE_GAP_EVT_DISCONNECTED:
+            CRITICAL_REGION_ENTER();
             m_conn_handle = BLE_CONN_HANDLE_INVALID;
             m_encrypted = false;
             m_report_notifications_enabled = false;
             m_boot_notifications_enabled = false;
             m_suspended = false;
-            queue_clear();
+            queue_clear_locked();
+            CRITICAL_REGION_EXIT();
             break;
-        case BLE_GAP_EVT_CONN_SEC_UPDATE:
-            m_encrypted =
+        case BLE_GAP_EVT_CONN_SEC_UPDATE: {
+            bool encrypted =
                 event->evt.gap_evt.params.conn_sec_update.conn_sec.sec_mode.lv >= 2u;
-            if (m_encrypted) {
+            CRITICAL_REGION_ENTER();
+            m_encrypted = encrypted;
+            CRITICAL_REGION_EXIT();
+            if (encrypted) {
                 ble_hid_keyboard_restore_notifications(event->evt.gap_evt.conn_handle);
             }
             break;
+        }
         case BLE_GATTS_EVT_HVN_TX_COMPLETE:
             (void)flush_queue();
             break;
@@ -321,17 +418,28 @@ ble_hid_keyboard_result_t ble_hid_keyboard_configure(bool enabled,
         return BLE_HID_KEYBOARD_INVALID_ARGUMENT;
     }
 
+    bool send_release = false;
+    CRITICAL_REGION_ENTER();
     if (!enabled && m_enabled) {
         uint8_t release[BLE_HID_KEYBOARD_REPORT_SIZE] = {0};
-        queue_clear();
-        (void)queue_push(release);
+        queue_clear_locked();
+        (void)queue_push_locked(release);
+        send_release = true;
+    }
+    m_enabled = enabled;
+    m_pairing_allowed = pairing_allowed;
+    CRITICAL_REGION_EXIT();
+
+    if (send_release) {
         (void)flush_queue();
     }
 
-    m_enabled = enabled;
-    m_pairing_allowed = pairing_allowed;
-    if (!enabled && m_queue_count == 0u) {
-        queue_clear();
+    if (!enabled) {
+        CRITICAL_REGION_ENTER();
+        if (m_queue_count == 0u) {
+            queue_clear_locked();
+        }
+        CRITICAL_REGION_EXIT();
     }
     return BLE_HID_KEYBOARD_OK;
 }
@@ -344,11 +452,16 @@ ble_hid_keyboard_result_t ble_hid_keyboard_send_report(
     if (!m_initialized) {
         return BLE_HID_KEYBOARD_INTERNAL_ERROR;
     }
-    if (!m_enabled || !transport_ready()) {
-        return BLE_HID_KEYBOARD_INVALID_STATE;
+    ble_hid_keyboard_result_t precheck = BLE_HID_KEYBOARD_OK;
+    CRITICAL_REGION_ENTER();
+    if (!m_enabled || !transport_ready_locked()) {
+        precheck = BLE_HID_KEYBOARD_INVALID_STATE;
+    } else if (!queue_push_locked(report)) {
+        precheck = BLE_HID_KEYBOARD_BUSY;
     }
-    if (!queue_push(report)) {
-        return BLE_HID_KEYBOARD_BUSY;
+    CRITICAL_REGION_EXIT();
+    if (precheck != BLE_HID_KEYBOARD_OK) {
+        return precheck;
     }
     return flush_queue();
 }
@@ -358,8 +471,12 @@ ble_hid_keyboard_result_t ble_hid_keyboard_release_all(void) {
         return BLE_HID_KEYBOARD_INTERNAL_ERROR;
     }
     uint8_t release[BLE_HID_KEYBOARD_REPORT_SIZE] = {0};
-    queue_clear();
-    if (!queue_push(release)) {
+    bool pushed = false;
+    CRITICAL_REGION_ENTER();
+    queue_clear_locked();
+    pushed = queue_push_locked(release);
+    CRITICAL_REGION_EXIT();
+    if (!pushed) {
         return BLE_HID_KEYBOARD_BUSY;
     }
     return flush_queue();
@@ -370,23 +487,47 @@ void ble_hid_keyboard_get_status(
     if (status == NULL) {
         return;
     }
+
+    uint16_t conn_handle;
+    uint8_t enabled;
+    uint8_t pairing_allowed;
+    uint8_t encrypted;
+    uint8_t notif_ready;
+    uint8_t suspended;
+    uint8_t protocol_mode;
+    uint8_t led_state;
+    uint8_t queue_count;
+
+    CRITICAL_REGION_ENTER();
+    conn_handle = m_conn_handle;
+    enabled = m_enabled ? 1u : 0u;
+    pairing_allowed = m_pairing_allowed ? 1u : 0u;
+    encrypted = m_encrypted ? 1u : 0u;
+    notif_ready = notifications_ready_locked() ? 1u : 0u;
+    suspended = m_suspended ? 1u : 0u;
+    protocol_mode = m_protocol_mode;
+    led_state = m_led_state;
+    queue_count = m_queue_count;
+    CRITICAL_REGION_EXIT();
+
     bool bonded = false;
-    if (m_conn_handle != BLE_CONN_HANDLE_INVALID) {
+    if (conn_handle != BLE_CONN_HANDLE_INVALID) {
         pm_peer_id_t peer_id = PM_PEER_ID_INVALID;
-        bonded = pm_peer_id_get(m_conn_handle, &peer_id) == NRF_SUCCESS &&
+        bonded = pm_peer_id_get(conn_handle, &peer_id) == NRF_SUCCESS &&
                  peer_id != PM_PEER_ID_INVALID;
     }
+
     status[0] = BLE_HID_KEYBOARD_PROTOCOL_VERSION;
-    status[1] = m_enabled ? 1u : 0u;
-    status[2] = m_pairing_allowed ? 1u : 0u;
-    status[3] = m_conn_handle != BLE_CONN_HANDLE_INVALID ? 1u : 0u;
-    status[4] = m_encrypted ? 1u : 0u;
+    status[1] = enabled;
+    status[2] = pairing_allowed;
+    status[3] = conn_handle != BLE_CONN_HANDLE_INVALID ? 1u : 0u;
+    status[4] = encrypted;
     status[5] = bonded ? 1u : 0u;
-    status[6] = notifications_ready() ? 1u : 0u;
-    status[7] = m_suspended ? 1u : 0u;
-    status[8] = m_protocol_mode;
-    status[9] = m_led_state;
-    status[10] = m_queue_count;
+    status[6] = notif_ready;
+    status[7] = suspended;
+    status[8] = protocol_mode;
+    status[9] = led_state;
+    status[10] = queue_count;
 }
 
 bool ble_hid_keyboard_pairing_allowed(void) {

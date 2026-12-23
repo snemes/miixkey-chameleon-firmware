@@ -171,8 +171,10 @@ static void lf_sense_enable(void) {
         APP_ERROR_CHECK_BOOL(clock_result == NRF_SUCCESS ||
                              clock_result == NRF_ERROR_MODULE_ALREADY_INITIALIZED);
     }
-    m_lf_hfclk_requested = true;
-    nrf_drv_clock_hfclk_request(NULL);
+    if (!m_lf_hfclk_requested) {
+        m_lf_hfclk_requested = true;
+        nrf_drv_clock_hfclk_request(NULL);
+    }
     while (!nrf_drv_clock_hfclk_is_running()) {
     }
 

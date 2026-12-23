@@ -72,6 +72,7 @@ APP_TIMER_DEF(m_wtx_timer);
 static bool m_wtx_timer_initialized;
 static volatile bool m_wtx_timer_armed;
 static uint32_t m_wtx_interval_ticks;
+static uint8_t m_wtx_value = WTX_VALUE;
 static bool m_async_tx;
 
 /* Last transmitted I-block is retained for R(NAK) and duplicates. */
@@ -111,6 +112,7 @@ static nfc_tag_14a_handler_t m_saved_14a_handler;
 static nfc_tag_14a_4_information_t *m_saved_tag_information;
 static bool m_saved_reset_enable;
 static uint32_t m_saved_wtx_interval_ticks;
+static uint8_t m_saved_wtx_value = WTX_VALUE;
 
 static void nfc_tag_14a_4_state_handler(uint8_t *data, uint16_t sz_bits);
 static void nfc_tag_14a_4_field_on_handler(void);
@@ -159,8 +161,12 @@ static void configure_wtx_interval(const nfc_14a_ats_t *ats) {
             fwi = ats->data[tb_offset] >> 4U;
         }
     }
+    /* Cap WTXM so FWT * WTXM never exceeds ISO/IEC 14443-4 FWT_max (FWI = 14). */
+    uint32_t max_wtxm = 1UL << (14U - fwi);
+    m_wtx_value = max_wtxm < WTX_VALUE ? (uint8_t)max_wtxm : WTX_VALUE;
+
     /* Half of the granted FWT * WTXM leaves time to request another WTX. */
-    uint32_t interval_ms = ((302U << fwi) * WTX_VALUE) / 2000U;
+    uint32_t interval_ms = ((302UL << fwi) * (uint32_t)m_wtx_value) / 2000UL;
     m_wtx_interval_ticks = APP_TIMER_TICKS(interval_ms);
     if (m_wtx_interval_ticks < APP_TIMER_MIN_TIMEOUT_TICKS) {
         m_wtx_interval_ticks = APP_TIMER_MIN_TIMEOUT_TICKS;
@@ -369,7 +375,7 @@ static void send_rblock(bool nak) {
 
 static void send_wtx(void) {
     uint8_t length = append_cid(m_tx_buf, PCB_SBLOCK_WTX);
-    m_tx_buf[length++] = WTX_VALUE;
+    m_tx_buf[length++] = m_wtx_value;
     m_wtx_outstanding = true;
     transmit_block(m_tx_buf, length);
 }
@@ -422,8 +428,8 @@ static bool send_next_response_block(void) {
     m_last_i_block_valid = true;
     m_last_i_block_chained = chained;
 
-    NRF_LOG_INFO("14A-4 TX I-block: pcb=%02x offset=%u inf=%u chain=%u",
-                 pcb, m_rapdu_offset, fragment_len, chained ? 1U : 0U);
+    NRF_LOG_DEBUG("14A-4 TX I-block: pcb=%02x offset=%u inf=%u chain=%u",
+                  pcb, m_rapdu_offset, fragment_len, chained ? 1U : 0U);
 
     transmit_block(m_tx_buf, frame_len);
     m_dbg_iblocks_tx++;
@@ -434,8 +440,8 @@ static bool send_next_response_block(void) {
     if (!chained) {
         m_response_finished = true;
         m_waiting_response = false;
-        NRF_LOG_INFO("14A-4 RAPDU TX final: sent=%u total=%u",
-                     m_rapdu_offset, m_rapdu_len);
+        NRF_LOG_DEBUG("14A-4 RAPDU TX final: sent=%u total=%u",
+                      m_rapdu_offset, m_rapdu_len);
     }
     return true;
 }
@@ -500,7 +506,7 @@ static void handle_sblock(uint8_t *data, uint16_t length) {
         if (length != offset + 1U) {
             return;
         }
-        if (!m_wtx_outstanding || data[offset] != WTX_VALUE) {
+        if (!m_wtx_outstanding || data[offset] != m_wtx_value) {
             return;
         }
 
@@ -529,13 +535,13 @@ static void handle_rblock(uint8_t *data, uint16_t length) {
     uint8_t requested_block = pcb & PCB_BLOCK_NUM;
     bool nak = (pcb & PCB_CHAIN) != 0;
 
-    NRF_LOG_INFO("14A-4 RX R-block: pcb=%02x block=%u nak=%u expected=%u",
-                 pcb, requested_block, nak ? 1U : 0U,
-                 m_tx_block_num & PCB_BLOCK_NUM);
+    NRF_LOG_DEBUG("14A-4 RX R-block: pcb=%02x block=%u nak=%u expected=%u",
+                  pcb, requested_block, nak ? 1U : 0U,
+                  m_tx_block_num & PCB_BLOCK_NUM);
 
     if (nak || requested_block != (m_tx_block_num & PCB_BLOCK_NUM)) {
-        NRF_LOG_INFO("14A-4 retransmit I-block: pcb=%02x len=%u",
-                     m_last_i_block[0], m_last_i_block_len);
+        NRF_LOG_DEBUG("14A-4 retransmit I-block: pcb=%02x len=%u",
+                      m_last_i_block[0], m_last_i_block_len);
         retransmit_last_i_block();
         return;
     }
@@ -788,10 +794,14 @@ void nfc_tag_14a_4_reset_handler(void) {
 void nfc_tag_14a_4_abort(void) {
     uint8_t nested = 0;
     app_util_critical_region_enter(&nested);
-    nfc_tag_14a_abort_tx();
-    m_field_active = false;
-    m_iso_dep_active = false;
-    reset_transport();
+    if (m_field_active || m_iso_dep_active || m_wtx_timer_armed ||
+        m_waiting_response || m_response_started || m_response_ready ||
+        m_rx_chain_active || m_tx_waiting_r_ack || m_last_i_block_valid) {
+        nfc_tag_14a_abort_tx();
+        m_field_active = false;
+        m_iso_dep_active = false;
+        reset_transport();
+    }
     app_util_critical_region_exit(nested);
 }
 
@@ -859,6 +869,7 @@ bool nfc_tag_14a_4_runtime_install(
         m_saved_tag_information = m_tag_information;
         m_saved_reset_enable = nfc_tag_14a_is_reset_enable();
         m_saved_wtx_interval_ticks = m_wtx_interval_ticks;
+        m_saved_wtx_value = m_wtx_value;
     }
 
     memcpy(&m_runtime_coll_res, profile, sizeof(*profile));
@@ -888,6 +899,7 @@ void nfc_tag_14a_4_runtime_uninstall(void) {
     memset(&m_runtime_callbacks, 0, sizeof(m_runtime_callbacks));
     m_tag_information = m_saved_tag_information;
     m_wtx_interval_ticks = m_saved_wtx_interval_ticks;
+    m_wtx_value = m_saved_wtx_value;
     nfc_tag_14a_set_handler(&m_saved_14a_handler);
     nfc_tag_14a_set_reset_enable(m_saved_reset_enable);
     memset(&m_saved_14a_handler, 0, sizeof(m_saved_14a_handler));

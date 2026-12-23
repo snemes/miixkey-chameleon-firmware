@@ -1,7 +1,7 @@
 #include "nrfx_power.h"
 #include "app_timer.h"
 #include "syssleep.h"
-#include "urat_esp/nfc_fido_bridge.h"
+#include "uart_esp/nfc_fido_bridge.h"
 
 #include "nrf_log.h"
 #include "nrf_log_ctrl.h"
@@ -71,7 +71,7 @@ void sleep_timer_start(uint32_t time_ms) {
  *@param sysOff: The system off function implement.
  */
 void sleep_system_run(void (*sysOffSleep)(), void (*sysOnSleep)()) {
-    if (nfc_fido_bridge_is_active()) m_system_off_enter = false;
+    if (!sleep_system_can_enter()) m_system_off_enter = false;
 
     // No task to process, sleep enter
     if (m_system_off_enter) {

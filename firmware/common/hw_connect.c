@@ -175,6 +175,14 @@ void hw_connect_init(void) {
 #endif
 
 
+    for (uint32_t i = 0; i < MAX_LED_NUM; i++) {
+        m_led_array[i] = 0xFFFFFFFFUL;
+        m_led_reversal_array[i] = 0xFFFFFFFFUL;
+    }
+    for (uint32_t i = 0; i < MAX_RGB_NUM; i++) {
+        m_rgb_array[i] = 0xFFFFFFFFUL;
+    }
+
     INIT_LED_ARRAY(1, LED_1);
     INIT_LED_ARRAY(2, LED_2);
     INIT_LED_ARRAY(3, LED_3);
