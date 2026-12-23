@@ -286,34 +286,42 @@ void data_frame_receive(uint8_t *data, uint16_t length) {
  * If the data processing is time -consuming operation, you need to put this function in the main loop to call
  */
 void data_frame_process(void) {
-    for (uint8_t source = 0; source < (uint8_t)DATA_FRAME_SOURCE_COUNT; source++) {
-        CRITICAL_REGION_ENTER();
-        drain_pending_ring_locked((data_frame_source_t)source);
-        CRITICAL_REGION_EXIT();
-        if (m_source_pumps[source] != NULL) {
-            m_source_pumps[source]();
-        }
-    }
-
-    for (uint8_t i = 0; i < (uint8_t)DATA_FRAME_SOURCE_COUNT; i++) {
-        data_frame_source_t source = (data_frame_source_t)
-            ((m_next_process_source + i) % DATA_FRAME_SOURCE_COUNT);
-        data_frame_rx_state_t *state = &m_rx_states[source];
-        if (!state->completed) {
-            continue;
+    for (uint8_t step = 0U; step < 8U; step++) {
+        for (uint8_t source = 0; source < (uint8_t)DATA_FRAME_SOURCE_COUNT; source++) {
+            CRITICAL_REGION_ENTER();
+            drain_pending_ring_locked((data_frame_source_t)source);
+            CRITICAL_REGION_EXIT();
+            if (m_source_pumps[source] != NULL) {
+                m_source_pumps[source]();
+            }
         }
 
-        m_frame_source = source;
-        if (m_frame_process_cbk != NULL) {
-            uint8_t *data = state->data_len > 0 ? state->frame.data : NULL;
-            m_frame_process_cbk(state->cmd, state->status, state->data_len, data);
+        bool dispatched = false;
+        for (uint8_t i = 0; i < (uint8_t)DATA_FRAME_SOURCE_COUNT; i++) {
+            data_frame_source_t source = (data_frame_source_t)
+                ((m_next_process_source + i) % DATA_FRAME_SOURCE_COUNT);
+            data_frame_rx_state_t *state = &m_rx_states[source];
+            if (!state->completed) {
+                continue;
+            }
+
+            m_frame_source = source;
+            if (m_frame_process_cbk != NULL) {
+                uint8_t *data = state->data_len > 0 ? state->frame.data : NULL;
+                m_frame_process_cbk(state->cmd, state->status, state->data_len, data);
+            }
+            CRITICAL_REGION_ENTER();
+            reset_parser_state_locked(source);
+            drain_pending_ring_locked(source);
+            CRITICAL_REGION_EXIT();
+            m_next_process_source = (uint8_t)((source + 1) % DATA_FRAME_SOURCE_COUNT);
+            dispatched = true;
+            break;
         }
-        CRITICAL_REGION_ENTER();
-        reset_parser_state_locked(source);
-        drain_pending_ring_locked(source);
-        CRITICAL_REGION_EXIT();
-        m_next_process_source = (uint8_t)((source + 1) % DATA_FRAME_SOURCE_COUNT);
-        break;
+
+        if (!dispatched) {
+            break;
+        }
     }
 }
 
