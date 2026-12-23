@@ -2945,10 +2945,16 @@ static data_frame_tx_t *cmd_processor_ble_hid_configure(
         return data_frame_make(cmd, STATUS_PAR_ERR, 0, NULL);
     }
 
+    bool was_active = ble_hid_keyboard_is_active();
     ble_hid_keyboard_result_t result =
         ble_hid_keyboard_configure(data[1] != 0u, data[2] != 0u);
     if (result != BLE_HID_KEYBOARD_OK) {
         return data_frame_make(cmd, ble_hid_result_status(result), 0, NULL);
+    }
+    if (ble_hid_keyboard_is_active()) {
+        sleep_timer_stop();
+    } else if (was_active) {
+        sleep_timer_start(SLEEP_DELAY_MS_ESP_BATTERY_IDLE);
     }
     ble_main_set_hid_advertising(data[1] != 0u);
     if (data[1] != 0u) {

@@ -530,6 +530,10 @@ void ble_hid_keyboard_get_status(
     status[10] = queue_count;
 }
 
+bool ble_hid_keyboard_is_active(void) {
+    return m_initialized && (m_enabled || m_pairing_allowed);
+}
+
 bool ble_hid_keyboard_pairing_allowed(void) {
     return m_initialized && m_pairing_allowed;
 }

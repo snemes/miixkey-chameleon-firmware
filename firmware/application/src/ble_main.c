@@ -655,8 +655,12 @@ void ble_main_ensure_advertising(void) {
 }
 
 void ble_main_set_hid_advertising(bool hid_enabled) {
+    /* Use BLE_APPEARANCE_GENERIC_HID (0x03C0) rather than
+     * BLE_APPEARANCE_HID_KEYBOARD (0x03C1): Android maps 0x03C1 to
+     * COD_HID_KEYBOARD and overrides BLE_GAP_IO_CAPS_DISPLAY_ONLY by
+     * generating a random PIN instead of prompting for the static passkey. */
     uint16_t appearance =
-        hid_enabled ? BLE_APPEARANCE_HID_KEYBOARD : BLE_APPEARANCE_UNKNOWN;
+        hid_enabled ? BLE_APPEARANCE_GENERIC_HID : BLE_APPEARANCE_UNKNOWN;
     ret_code_t err_code = sd_ble_gap_appearance_set(appearance);
     if (err_code != NRF_SUCCESS) {
         NRF_LOG_ERROR("Failed to set GAP appearance: 0x%08x", err_code);

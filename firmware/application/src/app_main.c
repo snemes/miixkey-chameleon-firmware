@@ -992,12 +992,8 @@ static void blink_usb_led_status(void) {
 }
 
 static void lesc_event_process(void) {
-    if (settings_get_ble_pairing_enable_first_load() ||
-            ble_hid_keyboard_pairing_allowed()) {
-        ret_code_t err_code;
-        err_code = nrf_ble_lesc_request_handler();
-        APP_ERROR_CHECK(err_code);
-    }
+    ret_code_t err_code = nrf_ble_lesc_request_handler();
+    APP_ERROR_CHECK(err_code);
 }
 
 static void ble_passkey_init(void) {

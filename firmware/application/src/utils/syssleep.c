@@ -1,6 +1,7 @@
 #include "nrfx_power.h"
 #include "app_timer.h"
 #include "syssleep.h"
+#include "ble_hid_keyboard.h"
 #include "uart_esp/nfc_fido_bridge.h"
 
 #include "nrf_log.h"
@@ -48,7 +49,7 @@ void sleep_timer_stop() {
 bool sleep_system_can_enter(void) {
     return nrfx_power_usbstatus_get() == NRFX_POWER_USB_STATE_DISCONNECTED &&
            !g_is_ble_connected && !g_is_tag_emulating &&
-           !m_is_field_on && !nfc_fido_bridge_is_active();
+           !m_is_field_on && !nfc_fido_bridge_is_active() && !ble_hid_keyboard_is_active();
 }
 
 void sleep_timer_start(uint32_t time_ms) {
@@ -58,7 +59,8 @@ void sleep_timer_start(uint32_t time_ms) {
     if (nrfx_power_usbstatus_get() == NRFX_POWER_USB_STATE_DISCONNECTED) {
         // If Bluetooth is still connected, or is still in the state of emulation card, or field generator is on, you don't need to start sleep
         if (g_is_ble_connected == false && g_is_tag_emulating == false &&
-                m_is_field_on == false && !nfc_fido_bridge_is_active()) {
+                m_is_field_on == false && !nfc_fido_bridge_is_active() &&
+                !ble_hid_keyboard_is_active()) {
             // Start the timer
             ret_code_t err_code = app_timer_start(m_app_sleep_timer, APP_TIMER_TICKS(time_ms), NULL);
             APP_ERROR_CHECK(err_code);
