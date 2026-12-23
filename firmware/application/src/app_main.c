@@ -464,6 +464,7 @@ static void check_wakeup_src(void) {
     if (m_reset_source & NRF_POWER_RESETREAS_OFF_MASK) {
         if (uart_esp_was_wakeup()) {
             NRF_LOG_INFO("WakeUp from ESP32 UART");
+            advertising_start(false);
             sleep_timer_start(SLEEP_DELAY_MS_ESP_BATTERY_IDLE);
             return;
         }
@@ -570,6 +571,7 @@ static void check_wakeup_src(void) {
             // usb plugged in can broadcast BLE at will
             advertising_start(false);
         } else {
+            advertising_start(false);
             sleep_timer_start(SLEEP_DELAY_MS_ESP_BATTERY_IDLE); // Wait for ESP32-P4 battery polling before hibernating
         }
     }

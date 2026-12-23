@@ -2944,6 +2944,7 @@ static data_frame_tx_t *cmd_processor_ble_hid_configure(
     if (result != BLE_HID_KEYBOARD_OK) {
         return data_frame_make(cmd, ble_hid_result_status(result), 0, NULL);
     }
+    ble_main_set_hid_advertising(data[1] != 0u);
     if (data[1] != 0u) {
         ble_main_ensure_advertising();
     }

@@ -54,7 +54,7 @@ NRF_LOG_MODULE_REGISTER();
 
 #define APP_BLE_OBSERVER_PRIO           3                                           /**< Application's BLE observer priority. You shouldn't need to modify this value. */
 #define APP_ADV_INTERVAL                64                                          /**< The advertising interval (in units of 0.625 ms. This value corresponds to 40 ms). */
-#define BLE_DEVICE_NAME                 "miixkey"                                   /**< Bluetooth GAP and advertising name. */
+#define BLE_DEVICE_NAME                 DEVICE_NAME_STR                             /**< Bluetooth GAP and advertising name. */
 
 #define MIN_CONN_INTERVAL               MSEC_TO_UNITS(20, UNIT_1_25_MS)             /**< Minimum acceptable connection interval (20 ms), Connection interval uses 1.25 ms units. */
 #define MAX_CONN_INTERVAL               MSEC_TO_UNITS(75, UNIT_1_25_MS)             /**< Maximum acceptable connection interval (75 ms), Connection interval uses 1.25 ms units. */
@@ -144,7 +144,7 @@ static void gap_params_init(void) {
     err_code = sd_ble_gap_device_name_set(&sec_mode, (const uint8_t *) BLE_DEVICE_NAME, strlen(BLE_DEVICE_NAME));
     APP_ERROR_CHECK(err_code);
 
-    err_code = sd_ble_gap_appearance_set(BLE_APPEARANCE_HID_KEYBOARD);
+    err_code = sd_ble_gap_appearance_set(BLE_APPEARANCE_UNKNOWN);
     APP_ERROR_CHECK(err_code);
 
     memset(&gap_conn_params, 0, sizeof(gap_conn_params));
@@ -450,15 +450,8 @@ static void ble_evt_handler(ble_evt_t const *p_ble_evt, void *p_context) {
         break;
 
         case BLE_GAP_EVT_SEC_PARAMS_REQUEST:
-            // Pairing not supported? No, is supported now, hahahaha...
-            // But... the pairing is enable?
-            if (settings_get_ble_pairing_enable_first_load() ||
-                    ble_hid_keyboard_pairing_allowed()) {
-                NRF_LOG_DEBUG("Pairing is enable, The BLE_GAP_EVT_SEC_PARAMS_REQUEST event is handled by the pairing manager.");
-            } else {
-                err_code = sd_ble_gap_sec_params_reply(m_conn_handle, BLE_GAP_SEC_STATUS_PAIRING_NOT_SUPP, NULL, NULL);
-                APP_ERROR_CHECK(err_code);
-            }
+            // Pairing acceptance/rejection is handled via PM_EVT_CONN_SEC_PARAMS_REQ in pm_evt_handler().
+            NRF_LOG_DEBUG("BLE_GAP_EVT_SEC_PARAMS_REQUEST received.");
             break;
 
         case BLE_GAP_EVT_PASSKEY_DISPLAY: {
@@ -545,6 +538,26 @@ void gatt_init(void) {
 }
 
 
+static bool ble_pairing_is_enabled(void) {
+    return settings_get_ble_pairing_enable_first_load() ||
+           ble_hid_keyboard_pairing_allowed();
+}
+
+static void build_adv_payloads(bool hid_enabled,
+                               ble_advdata_t *p_advdata,
+                               ble_advdata_t *p_srdata) {
+    memset(p_advdata, 0, sizeof(*p_advdata));
+    memset(p_srdata, 0, sizeof(*p_srdata));
+
+    p_advdata->name_type          = BLE_ADVDATA_FULL_NAME;
+    p_advdata->include_appearance = hid_enabled;
+    p_advdata->flags              = BLE_GAP_ADV_FLAGS_LE_ONLY_GENERAL_DISC_MODE;
+
+    p_srdata->uuids_complete.uuid_cnt =
+        hid_enabled ? ARRAY_SIZE(m_adv_uuids) : (ARRAY_SIZE(m_adv_uuids) - 1u);
+    p_srdata->uuids_complete.p_uuids = m_adv_uuids;
+}
+
 /**@brief Function for initializing the Advertising functionality.
  */
 static void advertising_init(void) {
@@ -552,13 +565,7 @@ static void advertising_init(void) {
     ble_advertising_init_t init;
 
     memset(&init, 0, sizeof(init));
-
-    init.advdata.name_type          = BLE_ADVDATA_FULL_NAME;
-    init.advdata.include_appearance = true;
-    init.advdata.flags              = BLE_GAP_ADV_FLAGS_LE_ONLY_GENERAL_DISC_MODE;
-
-    init.srdata.uuids_complete.uuid_cnt = sizeof(m_adv_uuids) / sizeof(m_adv_uuids[0]);
-    init.srdata.uuids_complete.p_uuids  = m_adv_uuids;
+    build_adv_payloads(false, &init.advdata, &init.srdata);
 
     init.config.ble_adv_fast_enabled  = true;
     init.config.ble_adv_fast_interval = APP_ADV_INTERVAL;
@@ -611,6 +618,10 @@ void advertising_start(bool erase_bonds) {
         // So we don't call `ble_advertising_start()` after `delete_bonds_all()`.
         delete_bonds_all();
     } else {
+        if (m_conn_handle != BLE_CONN_HANDLE_INVALID ||
+                m_advertising.adv_mode_current != BLE_ADV_MODE_IDLE) {
+            return;
+        }
         if (settings_get_ble_pairing_enable_first_load()) {
             whitelist_set(PM_PEER_ID_LIST_SKIP_NO_ID_ADDR);
         }
@@ -640,6 +651,32 @@ void ble_main_ensure_advertising(void) {
     ret_code_t ret = ble_advertising_start(&m_advertising, BLE_ADV_MODE_FAST);
     if (ret != NRF_SUCCESS && ret != NRF_ERROR_INVALID_STATE) {
         NRF_LOG_ERROR("Failed to start HID advertising: 0x%08x", ret);
+    }
+}
+
+void ble_main_set_hid_advertising(bool hid_enabled) {
+    uint16_t appearance =
+        hid_enabled ? BLE_APPEARANCE_HID_KEYBOARD : BLE_APPEARANCE_UNKNOWN;
+    ret_code_t err_code = sd_ble_gap_appearance_set(appearance);
+    if (err_code != NRF_SUCCESS) {
+        NRF_LOG_ERROR("Failed to set GAP appearance: 0x%08x", err_code);
+    }
+
+    if (!m_advertising.initialized) {
+        return;
+    }
+
+    ble_advdata_t advdata;
+    ble_advdata_t srdata;
+    build_adv_payloads(hid_enabled, &advdata, &srdata);
+
+    if (m_advertising.p_adv_data == NULL) {
+        m_advertising.p_adv_data = &m_advertising.adv_data;
+    }
+
+    err_code = ble_advertising_advdata_update(&m_advertising, &advdata, &srdata);
+    if (err_code != NRF_SUCCESS && err_code != NRF_ERROR_INVALID_STATE) {
+        NRF_LOG_ERROR("Failed to update advertising data: 0x%08x", err_code);
     }
 }
 
@@ -684,10 +721,20 @@ void ble_main_radio_get_status(uint8_t status[BLE_RADIO_CONTROL_STATUS_SIZE]) {
  */
 static void pm_evt_handler(pm_evt_t const *p_evt) {
     pm_handler_on_pm_evt(p_evt);
-    pm_handler_disconnect_on_sec_failure(p_evt);
+    if (ble_pairing_is_enabled()) {
+        pm_handler_disconnect_on_sec_failure(p_evt);
+    }
     pm_handler_flash_clean(p_evt);
 
     switch (p_evt->evt_id) {
+        case PM_EVT_CONN_SEC_PARAMS_REQ:
+            if (!ble_pairing_is_enabled()) {
+                ret_code_t err_code = pm_conn_sec_params_reply(
+                    p_evt->conn_handle, NULL,
+                    p_evt->params.conn_sec_params_req.p_context);
+                APP_ERROR_CHECK(err_code);
+            }
+            break;
         case PM_EVT_LOCAL_DB_CACHE_APPLIED:
             ble_hid_keyboard_restore_notifications(p_evt->conn_handle);
             break;
