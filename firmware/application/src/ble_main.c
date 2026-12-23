@@ -144,7 +144,14 @@ static void gap_params_init(void) {
     err_code = sd_ble_gap_device_name_set(&sec_mode, (const uint8_t *) BLE_DEVICE_NAME, strlen(BLE_DEVICE_NAME));
     APP_ERROR_CHECK(err_code);
 
-    err_code = sd_ble_gap_appearance_set(BLE_APPEARANCE_UNKNOWN);
+    /* Use BLE_APPEARANCE_GENERIC_HID (0x03C0, Android CoD 0x000500) in every
+     * mode, never BLE_APPEARANCE_HID_KEYBOARD (0x03C1, CoD 0x000540).
+     * For a keyboard CoD, Android's BondStateMachine replaces LE passkey entry
+     * with a self-generated random PIN (PAIRING_VARIANT_DISPLAY_PIN) and
+     * submits it immediately, which can never match our static passkey and
+     * fails with SMP CONFIRM_VALUE_FAILED ("incorrect PIN or passkey").
+     * Android also reads this characteristic when the CoD is unknown. */
+    err_code = sd_ble_gap_appearance_set(BLE_APPEARANCE_GENERIC_HID);
     APP_ERROR_CHECK(err_code);
 
     memset(&gap_conn_params, 0, sizeof(gap_conn_params));
@@ -462,11 +469,11 @@ static void ble_evt_handler(ble_evt_t const *p_ble_evt, void *p_context) {
         }
         break;
 
-        case BLE_GATTS_EVT_SYS_ATTR_MISSING:
-            // No system attributes have been stored.
-            err_code = sd_ble_gatts_sys_attr_set(m_conn_handle, NULL, 0, 0);
-            APP_ERROR_CHECK(err_code);
-            break;
+        /* BLE_GATTS_EVT_SYS_ATTR_MISSING is handled by the Peer Manager's GATT
+         * cache manager, which restores the stored CCCDs of bonded peers (or sets
+         * empty system attributes for unbonded ones). Calling
+         * sd_ble_gatts_sys_attr_set(NULL) here as well would wipe the restored
+         * CCCDs, silently disabling HID/NUS notifications after a reconnect. */
 
         case BLE_GATTC_EVT_TIMEOUT:
             // Disconnect on GATT Client timeout event.
@@ -550,7 +557,9 @@ static void build_adv_payloads(bool hid_enabled,
     memset(p_srdata, 0, sizeof(*p_srdata));
 
     p_advdata->name_type          = BLE_ADVDATA_FULL_NAME;
-    p_advdata->include_appearance = hid_enabled;
+    /* Always advertise the GENERIC_HID appearance (see gap_params_init()) so
+     * every Android scan overwrites a cached keyboard class of device. */
+    p_advdata->include_appearance = true;
     p_advdata->flags              = BLE_GAP_ADV_FLAGS_LE_ONLY_GENERAL_DISC_MODE;
 
     p_srdata->uuids_complete.uuid_cnt =
@@ -603,7 +612,11 @@ static void whitelist_set(pm_peer_id_list_skip_t skip) {
     NRF_LOG_INFO("Whitelist peer cnt %d, MAX_PEERS_WLIST %d", peer_id_count, BLE_GAP_WHITELIST_ADDR_MAX_COUNT);
 
     err_code = pm_whitelist_set(peer_ids, peer_id_count);
-    APP_ERROR_CHECK(err_code);
+    /* The whitelist is not used for advertising filtering; never reset the
+     * device just because it could not be refreshed after a new bond. */
+    if (err_code != NRF_SUCCESS) {
+        NRF_LOG_WARNING("Failed to set whitelist: 0x%08x", err_code);
+    }
 }
 
 /**@brief Function for starting advertising.
@@ -655,16 +668,12 @@ void ble_main_ensure_advertising(void) {
 }
 
 void ble_main_set_hid_advertising(bool hid_enabled) {
-    /* Use BLE_APPEARANCE_GENERIC_HID (0x03C0) rather than
-     * BLE_APPEARANCE_HID_KEYBOARD (0x03C1): Android maps 0x03C1 to
-     * COD_HID_KEYBOARD and overrides BLE_GAP_IO_CAPS_DISPLAY_ONLY by
-     * generating a random PIN instead of prompting for the static passkey. */
-    uint16_t appearance =
-        hid_enabled ? BLE_APPEARANCE_GENERIC_HID : BLE_APPEARANCE_UNKNOWN;
-    ret_code_t err_code = sd_ble_gap_appearance_set(appearance);
-    if (err_code != NRF_SUCCESS) {
-        NRF_LOG_ERROR("Failed to set GAP appearance: 0x%08x", err_code);
-    }
+    /* The GAP appearance stays BLE_APPEARANCE_GENERIC_HID in every mode (it is
+     * set once in gap_params_init()). Toggling it to UNKNOWN in Chameleon mode
+     * made Android keep a stale keyboard Class of Device from earlier scans,
+     * which makes it generate a random PIN instead of prompting for our static
+     * passkey. Only the advertised HID service UUID depends on hid_enabled. */
+    ret_code_t err_code;
 
     if (!m_advertising.initialized) {
         return;
