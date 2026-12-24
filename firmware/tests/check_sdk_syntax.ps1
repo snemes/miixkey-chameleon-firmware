@@ -31,8 +31,8 @@ try {
         '-DGIT_VERSION=\"syntax-check\"'
     ) + $includePaths.ToArray()
     $sources = @(
-        'application/src/urat_esp/nfc_fido_bridge.c',
-        'application/src/urat_esp/uart_esp.c',
+        'application/src/uart_esp/nfc_fido_bridge.c',
+        'application/src/uart_esp/uart_esp.c',
         'application/src/utils/dataframe.c',
         'application/src/rfid/nfctag/hf/nfc_14a_4.c',
         'application/src/rfid/reader/hf/iso14443_4_reader.c',

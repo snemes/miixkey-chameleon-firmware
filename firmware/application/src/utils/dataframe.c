@@ -1,11 +1,18 @@
+#include <stddef.h>
+#include <string.h>
+
 #include "dataframe.h"
 #include "netdata.h"
+#include "app_util_platform.h"
 
 #define NRF_LOG_MODULE_NAME data_frame
 #include "nrf_log.h"
 #include "nrf_log_ctrl.h"
 #include "nrf_log_default_backends.h"
 NRF_LOG_MODULE_REGISTER();
+
+#define DATA_FRAME_PENDING_RING_SIZE 1024U
+#define DATA_FRAME_PENDING_RING_MASK (DATA_FRAME_PENDING_RING_SIZE - 1U)
 
 static netdata_frame_raw_t m_netdata_frame_tx_buf;
 static data_frame_tx_t m_frame_tx_buf_info = {
@@ -21,7 +28,14 @@ typedef struct {
     volatile bool completed;
 } data_frame_rx_state_t;
 
+typedef struct {
+    uint8_t data[DATA_FRAME_PENDING_RING_SIZE];
+    uint16_t head;
+    uint16_t tail;
+} data_frame_pending_ring_t;
+
 static data_frame_rx_state_t m_rx_states[DATA_FRAME_SOURCE_COUNT];
+static data_frame_pending_ring_t m_pending_rings[DATA_FRAME_SOURCE_COUNT];
 static data_frame_source_pump_t m_source_pumps[DATA_FRAME_SOURCE_COUNT];
 static data_frame_cbk_t m_frame_process_cbk = NULL;
 static volatile data_frame_source_t m_receive_source = DATA_FRAME_SOURCE_USB;
@@ -101,6 +115,15 @@ data_frame_tx_t *data_frame_make(uint16_t cmd, uint16_t status, uint16_t data_le
     return (&m_frame_tx_buf_info);
 }
 
+static void reset_parser_state_locked(data_frame_source_t source) {
+    data_frame_rx_state_t *state = &m_rx_states[source];
+    state->position = 0;
+    state->cmd = 0;
+    state->status = 0;
+    state->data_len = 0;
+    state->completed = false;
+}
+
 /**
  * @brief Data frame reset
  */
@@ -109,12 +132,11 @@ void data_frame_reset_source(data_frame_source_t source) {
         return;
     }
 
-    data_frame_rx_state_t *state = &m_rx_states[source];
-    state->position = 0;
-    state->cmd = 0;
-    state->status = 0;
-    state->data_len = 0;
-    state->completed = false;
+    CRITICAL_REGION_ENTER();
+    reset_parser_state_locked(source);
+    m_pending_rings[source].head = 0U;
+    m_pending_rings[source].tail = 0U;
+    CRITICAL_REGION_EXIT();
 }
 
 bool data_frame_source_ready(data_frame_source_t source) {
@@ -127,11 +149,99 @@ void data_frame_register_source_pump(data_frame_source_t source, data_frame_sour
     }
 }
 
-static void reset_after_error(data_frame_source_t source, uint8_t byte) {
-    data_frame_reset_source(source);
+static void reset_after_error_locked(data_frame_source_t source, uint8_t byte) {
+    reset_parser_state_locked(source);
     if (byte == NETDATA_FRAME_SOF) {
         m_rx_states[source].frame.pre.sof = byte;
         m_rx_states[source].position = 1;
+    }
+}
+
+static bool pending_ring_is_empty_locked(data_frame_source_t source) {
+    return m_pending_rings[source].head == m_pending_rings[source].tail;
+}
+
+static bool pending_ring_push_locked(data_frame_source_t source, uint8_t byte) {
+    data_frame_pending_ring_t *ring = &m_pending_rings[source];
+    uint16_t next = (uint16_t)((ring->head + 1U) & DATA_FRAME_PENDING_RING_MASK);
+    if (next == ring->tail) {
+        return false;
+    }
+    ring->data[ring->head] = byte;
+    ring->head = next;
+    return true;
+}
+
+static bool pending_ring_pop_locked(data_frame_source_t source, uint8_t *byte) {
+    data_frame_pending_ring_t *ring = &m_pending_rings[source];
+    if (ring->tail == ring->head) {
+        return false;
+    }
+    *byte = ring->data[ring->tail];
+    ring->tail = (uint16_t)((ring->tail + 1U) & DATA_FRAME_PENDING_RING_MASK);
+    return true;
+}
+
+static void parse_byte_locked(data_frame_source_t source, uint8_t byte) {
+    data_frame_rx_state_t *state = &m_rx_states[source];
+
+    if (state->position == 0 && byte != NETDATA_FRAME_SOF) {
+        return;
+    }
+    if (state->position >= sizeof(state->frame)) {
+        NRF_LOG_ERROR("Data frame source %d overflow.", source);
+        reset_after_error_locked(source, byte);
+        return;
+    }
+
+    ((uint8_t *)&state->frame)[state->position++] = byte;
+
+    if (state->position == offsetof(netdata_frame_preamble_t, cmd)) {
+        if (state->frame.pre.lrc1 != compute_lrc((const uint8_t *)&state->frame.pre,
+                                                 offsetof(netdata_frame_preamble_t, lrc1))) {
+            NRF_LOG_ERROR("Data frame source %d SOF LRC error.", source);
+            reset_after_error_locked(source, byte);
+        }
+        return;
+    }
+
+    if (state->position == sizeof(netdata_frame_preamble_t)) {
+        if (state->frame.pre.lrc2 != compute_lrc((const uint8_t *)&state->frame.pre,
+                                                 offsetof(netdata_frame_preamble_t, lrc2))) {
+            NRF_LOG_ERROR("Data frame source %d header LRC error.", source);
+            reset_after_error_locked(source, byte);
+            return;
+        }
+
+        state->cmd = U16NTOHS(state->frame.pre.cmd);
+        state->status = U16NTOHS(state->frame.pre.status);
+        state->data_len = U16NTOHS(state->frame.pre.len);
+        if (state->data_len > NETDATA_MAX_DATA_LENGTH) {
+            NRF_LOG_ERROR("Data frame source %d data length too large.", source);
+            reset_after_error_locked(source, byte);
+        }
+        return;
+    }
+
+    uint32_t frame_length = sizeof(netdata_frame_preamble_t) +
+                            state->data_len + sizeof(netdata_frame_postamble_t);
+    if (state->position == frame_length) {
+        netdata_frame_postamble_t *post = (netdata_frame_postamble_t *)
+            ((uint8_t *)&state->frame + sizeof(netdata_frame_preamble_t) + state->data_len);
+        if (post->lrc3 != compute_lrc(state->frame.data, state->data_len)) {
+            NRF_LOG_ERROR("Data frame source %d data LRC error.", source);
+            reset_after_error_locked(source, byte);
+            return;
+        }
+        state->completed = true;
+    }
+}
+
+static void drain_pending_ring_locked(data_frame_source_t source) {
+    data_frame_rx_state_t *state = &m_rx_states[source];
+    uint8_t byte = 0U;
+    while (!state->completed && pending_ring_pop_locked(source, &byte)) {
+        parse_byte_locked(source, byte);
     }
 }
 
@@ -145,65 +255,24 @@ void data_frame_receive_from(data_frame_source_t source, const uint8_t *data, ui
         return;
     }
 
+    bool dropped = false;
+    CRITICAL_REGION_ENTER();
     data_frame_rx_state_t *state = &m_rx_states[source];
-    if (state->completed) {
-        NRF_LOG_WARNING("Data frame source %d wait process.", source);
-        return;
+    if (!pending_ring_is_empty_locked(source)) {
+        drain_pending_ring_locked(source);
     }
 
-    for (uint16_t i = 0; i < length && !state->completed; i++) {
-        uint8_t byte = data[i];
-
-        if (state->position == 0 && byte != NETDATA_FRAME_SOF) {
-            continue;
+    for (uint16_t i = 0; i < length; i++) {
+        if (!state->completed && pending_ring_is_empty_locked(source)) {
+            parse_byte_locked(source, data[i]);
+        } else if (!pending_ring_push_locked(source, data[i])) {
+            dropped = true;
         }
-        if (state->position >= sizeof(state->frame)) {
-            NRF_LOG_ERROR("Data frame source %d overflow.", source);
-            reset_after_error(source, byte);
-            continue;
-        }
+    }
+    CRITICAL_REGION_EXIT();
 
-        ((uint8_t *)&state->frame)[state->position++] = byte;
-
-        if (state->position == offsetof(netdata_frame_preamble_t, cmd)) {
-            if (state->frame.pre.lrc1 != compute_lrc((const uint8_t *)&state->frame.pre,
-                                                     offsetof(netdata_frame_preamble_t, lrc1))) {
-                NRF_LOG_ERROR("Data frame source %d SOF LRC error.", source);
-                reset_after_error(source, byte);
-            }
-            continue;
-        }
-
-        if (state->position == sizeof(netdata_frame_preamble_t)) {
-            if (state->frame.pre.lrc2 != compute_lrc((const uint8_t *)&state->frame.pre,
-                                                     offsetof(netdata_frame_preamble_t, lrc2))) {
-                NRF_LOG_ERROR("Data frame source %d header LRC error.", source);
-                reset_after_error(source, byte);
-                continue;
-            }
-
-            state->cmd = U16NTOHS(state->frame.pre.cmd);
-            state->status = U16NTOHS(state->frame.pre.status);
-            state->data_len = U16NTOHS(state->frame.pre.len);
-            if (state->data_len > NETDATA_MAX_DATA_LENGTH) {
-                NRF_LOG_ERROR("Data frame source %d data length too large.", source);
-                reset_after_error(source, byte);
-            }
-            continue;
-        }
-
-        uint32_t frame_length = sizeof(netdata_frame_preamble_t) +
-                                state->data_len + sizeof(netdata_frame_postamble_t);
-        if (state->position == frame_length) {
-            netdata_frame_postamble_t *post = (netdata_frame_postamble_t *)
-                ((uint8_t *)&state->frame + sizeof(netdata_frame_preamble_t) + state->data_len);
-            if (post->lrc3 != compute_lrc(state->frame.data, state->data_len)) {
-                NRF_LOG_ERROR("Data frame source %d data LRC error.", source);
-                reset_after_error(source, byte);
-                continue;
-            }
-            state->completed = true;
-        }
+    if (dropped) {
+        NRF_LOG_WARNING("Data frame source %d pending buffer full.", source);
     }
 }
 
@@ -217,28 +286,42 @@ void data_frame_receive(uint8_t *data, uint16_t length) {
  * If the data processing is time -consuming operation, you need to put this function in the main loop to call
  */
 void data_frame_process(void) {
-    for (uint8_t source = 0; source < (uint8_t)DATA_FRAME_SOURCE_COUNT; source++) {
-        if (m_source_pumps[source] != NULL) {
-            m_source_pumps[source]();
-        }
-    }
-
-    for (uint8_t i = 0; i < (uint8_t)DATA_FRAME_SOURCE_COUNT; i++) {
-        data_frame_source_t source = (data_frame_source_t)
-            ((m_next_process_source + i) % DATA_FRAME_SOURCE_COUNT);
-        data_frame_rx_state_t *state = &m_rx_states[source];
-        if (!state->completed) {
-            continue;
+    for (uint8_t step = 0U; step < 8U; step++) {
+        for (uint8_t source = 0; source < (uint8_t)DATA_FRAME_SOURCE_COUNT; source++) {
+            CRITICAL_REGION_ENTER();
+            drain_pending_ring_locked((data_frame_source_t)source);
+            CRITICAL_REGION_EXIT();
+            if (m_source_pumps[source] != NULL) {
+                m_source_pumps[source]();
+            }
         }
 
-        m_frame_source = source;
-        if (m_frame_process_cbk != NULL) {
-            uint8_t *data = state->data_len > 0 ? state->frame.data : NULL;
-            m_frame_process_cbk(state->cmd, state->status, state->data_len, data);
+        bool dispatched = false;
+        for (uint8_t i = 0; i < (uint8_t)DATA_FRAME_SOURCE_COUNT; i++) {
+            data_frame_source_t source = (data_frame_source_t)
+                ((m_next_process_source + i) % DATA_FRAME_SOURCE_COUNT);
+            data_frame_rx_state_t *state = &m_rx_states[source];
+            if (!state->completed) {
+                continue;
+            }
+
+            m_frame_source = source;
+            if (m_frame_process_cbk != NULL) {
+                uint8_t *data = state->data_len > 0 ? state->frame.data : NULL;
+                m_frame_process_cbk(state->cmd, state->status, state->data_len, data);
+            }
+            CRITICAL_REGION_ENTER();
+            reset_parser_state_locked(source);
+            drain_pending_ring_locked(source);
+            CRITICAL_REGION_EXIT();
+            m_next_process_source = (uint8_t)((source + 1) % DATA_FRAME_SOURCE_COUNT);
+            dispatched = true;
+            break;
         }
-        data_frame_reset_source(source);
-        m_next_process_source = (uint8_t)((source + 1) % DATA_FRAME_SOURCE_COUNT);
-        break;
+
+        if (!dispatched) {
+            break;
+        }
     }
 }
 

@@ -30,6 +30,7 @@ ble_hid_keyboard_result_t ble_hid_keyboard_release_all(void);
 void ble_hid_keyboard_get_status(
     uint8_t status[BLE_HID_KEYBOARD_STATUS_SIZE]);
 
+bool ble_hid_keyboard_is_active(void);
 bool ble_hid_keyboard_pairing_allowed(void);
 
 #endif

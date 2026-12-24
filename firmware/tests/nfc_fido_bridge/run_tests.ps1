@@ -6,7 +6,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $firmwareDirectory = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
-$bridgeDirectory = Join-Path $firmwareDirectory 'application\src\urat_esp'
+$bridgeDirectory = Join-Path $firmwareDirectory 'application\src\uart_esp'
 $buildDirectory = Join-Path $PSScriptRoot 'build'
 New-Item -ItemType Directory -Path $buildDirectory -Force | Out-Null
 $testElf = Join-Path $buildDirectory 'nfc_fido_bridge_test.elf'

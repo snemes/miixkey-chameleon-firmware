@@ -39,8 +39,8 @@ NRF_LOG_MODULE_REGISTER();
 #include "syssleep.h"
 #include "tag_emulation.h"
 #include "usb_main.h"
-#include "urat_esp/uart_esp.h"
-#include "urat_esp/nfc_fido_bridge.h"
+#include "uart_esp/uart_esp.h"
+#include "uart_esp/nfc_fido_bridge.h"
 #include "rgb_marquee.h"
 #include "tag_persistence.h"
 #include "settings.h"
@@ -464,6 +464,7 @@ static void check_wakeup_src(void) {
     if (m_reset_source & NRF_POWER_RESETREAS_OFF_MASK) {
         if (uart_esp_was_wakeup()) {
             NRF_LOG_INFO("WakeUp from ESP32 UART");
+            advertising_start(false);
             sleep_timer_start(SLEEP_DELAY_MS_ESP_BATTERY_IDLE);
             return;
         }
@@ -570,6 +571,7 @@ static void check_wakeup_src(void) {
             // usb plugged in can broadcast BLE at will
             advertising_start(false);
         } else {
+            advertising_start(false);
             sleep_timer_start(SLEEP_DELAY_MS_ESP_BATTERY_IDLE); // Wait for ESP32-P4 battery polling before hibernating
         }
     }
@@ -990,12 +992,8 @@ static void blink_usb_led_status(void) {
 }
 
 static void lesc_event_process(void) {
-    if (settings_get_ble_pairing_enable_first_load() ||
-            ble_hid_keyboard_pairing_allowed()) {
-        ret_code_t err_code;
-        err_code = nrf_ble_lesc_request_handler();
-        APP_ERROR_CHECK(err_code);
-    }
+    ret_code_t err_code = nrf_ble_lesc_request_handler();
+    APP_ERROR_CHECK(err_code);
 }
 
 static void ble_passkey_init(void) {

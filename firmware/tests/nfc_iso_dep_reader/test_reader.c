@@ -184,7 +184,8 @@ static int test_wtx_between_response_fragments(void) {
     static const uint8_t request[] = {0x02U, 0x01U};
     static const uint8_t first[] = {0x12U, 0x11U};
     static const uint8_t ack[] = {0xA3U};
-    static const uint8_t wtx[] = {0xF2U, 0x02U};
+    static const uint8_t wtx_power_level[] = {0xF2U, 0x82U};
+    static const uint8_t wtx_echo[] = {0xF2U, 0x02U};
     static const uint8_t last[] = {0x03U, 0x22U};
     uint8_t response[2] = {0};
     uint16_t response_length = 0;
@@ -192,8 +193,8 @@ static int test_wtx_between_response_fragments(void) {
 
     reset_script(44U);
     add_step(request, sizeof(request), first, sizeof(first));
-    add_step(ack, sizeof(ack), wtx, sizeof(wtx));
-    add_step(wtx, sizeof(wtx), last, sizeof(last));
+    add_step(ack, sizeof(ack), wtx_power_level, sizeof(wtx_power_level));
+    add_step(wtx_echo, sizeof(wtx_echo), last, sizeof(last));
     steps[2].timeout_ms = 600U * 2U;
     CHECK(iso14443_4_reader_exchange(
               apdu, sizeof(apdu), response, sizeof(response),

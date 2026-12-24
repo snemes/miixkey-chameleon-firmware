@@ -94,18 +94,19 @@ static void log_capdu_preview(uint32_t session, uint32_t event_id,
     (void)session;
     (void)event_id;
     memcpy(preview, data, preview_length);
-    NRF_LOG_INFO("NFC FIDO CAPDU: session=%lu event=%lu len=%u",
-                 (unsigned long)session, (unsigned long)event_id,
-                 (unsigned int)length);
-    NRF_LOG_INFO("NFC FIDO CAPDU bytes[0..3]=%02x %02x %02x %02x",
-                 preview[0], preview[1], preview[2], preview[3]);
-    NRF_LOG_INFO("NFC FIDO CAPDU bytes[4..7]=%02x %02x %02x %02x",
-                 preview[4], preview[5], preview[6], preview[7]);
+    (void)preview;
+    NRF_LOG_DEBUG("NFC FIDO CAPDU: session=%lu event=%lu len=%u",
+                  (unsigned long)session, (unsigned long)event_id,
+                  (unsigned int)length);
+    NRF_LOG_DEBUG("NFC FIDO CAPDU bytes[0..3]=%02x %02x %02x %02x",
+                  preview[0], preview[1], preview[2], preview[3]);
+    NRF_LOG_DEBUG("NFC FIDO CAPDU bytes[4..7]=%02x %02x %02x %02x",
+                  preview[4], preview[5], preview[6], preview[7]);
     if (preview_length > 8u) {
-        NRF_LOG_INFO("NFC FIDO CAPDU bytes[8..11]=%02x %02x %02x %02x",
-                     preview[8], preview[9], preview[10], preview[11]);
-        NRF_LOG_INFO("NFC FIDO CAPDU bytes[12..15]=%02x %02x %02x %02x",
-                     preview[12], preview[13], preview[14], preview[15]);
+        NRF_LOG_DEBUG("NFC FIDO CAPDU bytes[8..11]=%02x %02x %02x %02x",
+                      preview[8], preview[9], preview[10], preview[11]);
+        NRF_LOG_DEBUG("NFC FIDO CAPDU bytes[12..15]=%02x %02x %02x %02x",
+                      preview[12], preview[13], preview[14], preview[15]);
     }
 }
 
@@ -316,8 +317,11 @@ static void restore_normal_mode(void) {
         if (mode == DEVICE_MODE_READER) {
             reader_mode_enter();
         } else if (mode == DEVICE_MODE_TAG) {
+            bool already_tag_mode = (get_device_mode() == DEVICE_MODE_TAG);
             tag_mode_enter();
-            tag_emulation_sense_run();
+            if (already_tag_mode) {
+                tag_emulation_sense_run();
+            }
         } else {
             device_mode_exit();
         }

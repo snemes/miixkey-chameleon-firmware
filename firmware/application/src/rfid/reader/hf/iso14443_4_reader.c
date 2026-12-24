@@ -18,6 +18,8 @@
 #define PCB_NAD_FOLLOWING     0x04U
 #define PCB_CID_FOLLOWING     0x08U
 #define PCB_CHAINING          0x10U
+#define WTXM_MASK             0x3FU
+#define WTXM_MAX              59U
 
 static bool frame_crc_is_valid(const uint8_t *frame, uint16_t length) {
     if (length < 3U) {
@@ -63,8 +65,11 @@ static bool is_iblock(uint8_t pcb) {
 }
 
 static bool is_wtx(const uint8_t *frame, uint16_t length) {
-    return length == 4U && frame[0] == PCB_SBLOCK_WTX &&
-           frame[1] > 0U && frame[1] <= 59U;
+    if (length != 4U || frame[0] != PCB_SBLOCK_WTX) {
+        return false;
+    }
+    uint8_t wtxm = frame[1] & WTXM_MASK;
+    return wtxm > 0U && wtxm <= WTXM_MAX;
 }
 
 iso14443_4_reader_result_t iso14443_4_reader_exchange(
@@ -103,16 +108,23 @@ iso14443_4_reader_result_t iso14443_4_reader_exchange(
             if (++wtx_count > ISO_DEP_MAX_WTX_EXCHANGES) {
                 return ISO14443_4_READER_PROTOCOL_ERROR;
             }
-            memcpy(tx, rx, rx_length - 2U);
-            crc_14a_append(tx, rx_length - 2U);
-            uint16_t wtx_timeout_ms =
-                (uint16_t)(ISO_DEP_IO_TIMEOUT_MS * rx[1]);
-            result = transceive(tx, (uint8_t)rx_length, rx, &rx_length,
+            /* ISO/IEC 14443-4 §7.3: PCD echoes WTXM in b6..b1 with b8..b7 = 00b. */
+            uint8_t wtxm = rx[1] & WTXM_MASK;
+            tx[0] = PCB_SBLOCK_WTX;
+            tx[1] = wtxm;
+            crc_14a_append(tx, 2U);
+            uint32_t scaled_timeout =
+                (uint32_t)ISO_DEP_IO_TIMEOUT_MS * (uint32_t)wtxm;
+            uint16_t wtx_timeout_ms = scaled_timeout > UINT16_MAX ?
+                                      UINT16_MAX : (uint16_t)scaled_timeout;
+            result = transceive(tx, 4U, rx, &rx_length,
                                 wtx_timeout_ms);
             continue;
         }
 
         uint8_t pcb = rx[0];
+        /* Tolerate cards with independent initial block-number sequences on the
+         * first I-block, while enforcing strict toggling across chained blocks. */
         if (!is_iblock(pcb) ||
                 (pcb & (PCB_CID_FOLLOWING | PCB_NAD_FOLLOWING)) != 0U ||
                 (!first_iblock &&

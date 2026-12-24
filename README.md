@@ -7,7 +7,11 @@ and MiixKey changes to Bluetooth and power management.
 
 ## Source snapshot
 
-The build identifier is `miixkey-source-2026-12-07`. The stored application
+The build identifier (reported by `DATA_CMD_GET_GIT_VERSION`) is
+`miixkey-<YYYY-MM-DD>-<hash>`: the base name `miixkey`, the
+UTC compilation date and the short Git commit hash, with `-dirty` appended when
+tracked files have uncommitted changes. Without Git metadata the hash is
+omitted; set `GIT_VERSION=...` to override it entirely. The stored application
 version fields are based on the original project's `v1.0` tag.
 
 The snapshot includes firmware, bootloader, desktop utility sources, build

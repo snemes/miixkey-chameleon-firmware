@@ -22,6 +22,7 @@ void nus_data_response(uint8_t *p_data, uint16_t length);
 bool is_nus_working(void);
 void set_ble_connect_key(uint8_t *key);
 void ble_main_ensure_advertising(void);
+void ble_main_set_hid_advertising(bool hid_enabled);
 uint32_t ble_main_radio_configure(bool enabled);
 /* Status bytes: protocol version, radio enabled, link connected. */
 void ble_main_radio_get_status(uint8_t status[BLE_RADIO_CONTROL_STATUS_SIZE]);

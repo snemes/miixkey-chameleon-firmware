@@ -6,7 +6,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $firmwareDirectory = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
-$bridgeDirectory = Join-Path $firmwareDirectory 'application\src\urat_esp'
+$bridgeDirectory = Join-Path $firmwareDirectory 'application\src\uart_esp'
 $rfDirectory = Join-Path $firmwareDirectory 'application\src\rfid'
 $hfDirectory = Join-Path $rfDirectory 'nfctag\hf'
 $buildDirectory = Join-Path $PSScriptRoot 'build'

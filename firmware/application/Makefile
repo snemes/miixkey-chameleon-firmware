@@ -15,8 +15,8 @@ SRC_FILES += \
   $(PROJ_DIR)/rfid_main.c \
   $(PROJ_DIR)/settings.c \
   $(PROJ_DIR)/usb_main.c \
-  $(PROJ_DIR)/urat_esp/uart_esp.c \
-  $(PROJ_DIR)/urat_esp/nfc_fido_bridge.c \
+  $(PROJ_DIR)/uart_esp/uart_esp.c \
+  $(PROJ_DIR)/uart_esp/nfc_fido_bridge.c \
   $(PROJ_DIR)/rgb_marquee.c \
   $(PROJ_DIR)/bsp/bsp_delay.c \
   $(PROJ_DIR)/bsp/bsp_time.c \
