@@ -54,7 +54,8 @@ NRF_LOG_MODULE_REGISTER();
 
 #define APP_BLE_OBSERVER_PRIO           3                                           /**< Application's BLE observer priority. You shouldn't need to modify this value. */
 #define APP_ADV_INTERVAL                64                                          /**< The advertising interval (in units of 0.625 ms. This value corresponds to 40 ms). */
-#define BLE_DEVICE_NAME                 DEVICE_NAME_STR                             /**< Bluetooth GAP and advertising name. */
+#define BLE_DEVICE_NAME_CHAMELEON       DEVICE_NAME_STR                             /**< GAP/advertising name in Chameleon mode (ChameleonUltraGUI filters on it). */
+#define BLE_DEVICE_NAME_DEFAULT         "miixkey"                                   /**< GAP/advertising name in every other mode, including before the ESP selects one. */
 
 #define MIN_CONN_INTERVAL               MSEC_TO_UNITS(20, UNIT_1_25_MS)             /**< Minimum acceptable connection interval (20 ms), Connection interval uses 1.25 ms units. */
 #define MAX_CONN_INTERVAL               MSEC_TO_UNITS(75, UNIT_1_25_MS)             /**< Maximum acceptable connection interval (75 ms), Connection interval uses 1.25 ms units. */
@@ -186,7 +187,8 @@ static void gap_params_init(void) {
 
     BLE_GAP_CONN_SEC_MODE_SET_OPEN(&sec_mode);
 
-    err_code = sd_ble_gap_device_name_set(&sec_mode, (const uint8_t *) BLE_DEVICE_NAME, strlen(BLE_DEVICE_NAME));
+    err_code = sd_ble_gap_device_name_set(&sec_mode, (const uint8_t *) BLE_DEVICE_NAME_DEFAULT,
+                                          strlen(BLE_DEVICE_NAME_DEFAULT));
     APP_ERROR_CHECK(err_code);
 
     /* Use BLE_APPEARANCE_GENERIC_HID (0x03C0, Android CoD 0x000500) in every
@@ -759,6 +761,18 @@ void ble_main_set_hid_advertising(bool hid_enabled) {
      * which makes it generate a random PIN instead of prompting for our static
      * passkey. Only the advertised HID service UUID depends on hid_enabled. */
     ret_code_t err_code;
+
+    /* Present as "ChameleonUltra" only in Chameleon mode (HID disabled by the
+     * ESP), which ChameleonUltraGUI requires to list the device; use the
+     * miixkey name otherwise. The advertising payload below re-encodes the
+     * full name from the GAP device name. */
+    const char *p_name = hid_enabled ? BLE_DEVICE_NAME_DEFAULT : BLE_DEVICE_NAME_CHAMELEON;
+    ble_gap_conn_sec_mode_t sec_mode;
+    BLE_GAP_CONN_SEC_MODE_SET_OPEN(&sec_mode);
+    err_code = sd_ble_gap_device_name_set(&sec_mode, (const uint8_t *) p_name, strlen(p_name));
+    if (err_code != NRF_SUCCESS) {
+        NRF_LOG_ERROR("Failed to set device name: 0x%08x", err_code);
+    }
 
     if (!m_advertising.initialized) {
         return;
