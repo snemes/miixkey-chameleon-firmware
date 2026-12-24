@@ -1,11 +1,24 @@
 # MiixKey Chameleon firmware
 
+> [!IMPORTANT]
+> **MiixKey hardware 1.0.1 only.** Check **Settings → About → HW** on your
+> MiixKey. The device may display **1.01** for this hardware revision.
+> **Do not install on HW 1.0 or any other revision.**
+
+## Chameleon (nRF) 1.0.3
+
+Version **1.0.3** updates the Chameleon application on the nRF52840.
+The main MiixKey firmware and the bootloader are separate and remain unchanged.
+
+The signed 1.0.3 update package is pending publication. The source snapshot
+below predates 1.0.3. Building it will produce the earlier firmware.
+
+## Source snapshot
+
 This source snapshot contains the MiixKey adaptation of
 [ChameleonUltra](https://github.com/RfidResearchGroup/ChameleonUltra) for the
 nRF52840 Ultra target. It includes the UART connection to the host controller
 and MiixKey changes to Bluetooth and power management.
-
-## Source snapshot
 
 The build identifier (reported by `DATA_CMD_GET_GIT_VERSION`) is
 `miixkey-<YYYY-MM-DD>-<hash>`: the base name `miixkey`, the
