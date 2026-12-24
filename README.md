@@ -8,7 +8,7 @@ and MiixKey changes to Bluetooth and power management.
 ## Source snapshot
 
 The build identifier (reported by `DATA_CMD_GET_GIT_VERSION`) is
-`miixkey-<YYYYMMDD>-<hash>`: the base name `miixkey`, the
+`miixkey-<YYYY-MM-DD>-<hash>`: the base name `miixkey`, the
 UTC compilation date and the short Git commit hash, with `-dirty` appended when
 tracked files have uncommitted changes. Without Git metadata the hash is
 omitted; set `GIT_VERSION=...` to override it entirely. The stored application
