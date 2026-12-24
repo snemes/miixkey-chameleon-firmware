@@ -200,6 +200,8 @@
 #define DATA_CMD_BLE_HID_GET_STATUS              (0x7F13)
 #define DATA_CMD_BLE_RADIO_CONFIGURE              (0x7F14)
 #define DATA_CMD_SYSTEM_RESET                     (0x7F15)
+#define DATA_CMD_BLE_SECURITY_GET_STATUS          (0x7F16)
+#define DATA_CMD_USB_GET_STATUS                   (0x7F17)
 
 #define DATA_CMD_EM410X_SET_EMU_ID              (5000)
 #define DATA_CMD_EM410X_GET_EMU_ID              (5001)

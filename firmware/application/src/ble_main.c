@@ -108,6 +108,51 @@ volatile bool g_is_low_battery_shutdown = false;
 static ble_opt_t m_static_pin_option;
 static bool m_ble_radio_enabled = true;
 
+/* BLE pairing/security diagnostics, exposed via DATA_CMD_BLE_SECURITY_GET_STATUS.
+ * Written from SoftDevice/Peer Manager event context, read under a critical region. */
+typedef struct {
+    uint8_t  state;
+    uint8_t  disconnect_reason;
+    uint8_t  auth_status;
+    uint8_t  sec_mode;
+    uint8_t  sec_level;
+    uint8_t  pm_error_src;
+    uint8_t  passkey_check;
+    uint32_t secure_err;
+    uint16_t pm_error;
+    uint16_t event_count;
+} ble_sec_diag_t;
+
+static ble_sec_diag_t m_sec_diag = {
+    .state             = BLE_SECURITY_STATE_IDLE,
+    .disconnect_reason = 0,
+    .auth_status       = 0xFF,
+    .sec_mode          = 0,
+    .sec_level         = 0,
+    .pm_error_src      = 0xFF,
+    .passkey_check     = BLE_SECURITY_PASSKEY_NONE,
+    .secure_err        = 0xFFFFFFFFu,
+    .pm_error          = 0xFFFF,
+    .event_count       = 0,
+};
+
+static void sec_diag_set_state(uint8_t state) {
+    m_sec_diag.state = state;
+    m_sec_diag.event_count++;
+}
+
+static void sec_diag_on_connected(void) {
+    m_sec_diag.disconnect_reason = 0;
+    m_sec_diag.auth_status       = 0xFF;
+    m_sec_diag.sec_mode          = 0;
+    m_sec_diag.sec_level         = 0;
+    m_sec_diag.pm_error_src      = 0xFF;
+    m_sec_diag.passkey_check     = BLE_SECURITY_PASSKEY_NONE;
+    m_sec_diag.secure_err        = 0xFFFFFFFFu;
+    m_sec_diag.pm_error          = 0xFFFF;
+    sec_diag_set_state(BLE_SECURITY_STATE_CONNECTED);
+}
+
 // Simple function to provide an index to the next input buffer
 // Will simply alernate between 0 and 1 when SAADC_BUF_COUNT is 2
 static uint32_t next_free_buf_index(void) {
@@ -434,10 +479,14 @@ static void ble_evt_handler(ble_evt_t const *p_ble_evt, void *p_context) {
             err_code = nrf_ble_qwr_conn_handle_assign(&m_qwr, m_conn_handle);
             APP_ERROR_CHECK(err_code);
             g_is_ble_connected = true;
+            sec_diag_on_connected();
             break;
 
         case BLE_GAP_EVT_DISCONNECTED:
-            NRF_LOG_INFO("Disconnected");
+            NRF_LOG_INFO("Disconnected: reason=0x%02x",
+                         p_ble_evt->evt.gap_evt.params.disconnected.reason);
+            m_sec_diag.disconnect_reason = p_ble_evt->evt.gap_evt.params.disconnected.reason;
+            sec_diag_set_state(BLE_SECURITY_STATE_DISCONNECTED);
             // LED indication will be changed when advertising starts.
             m_conn_handle = BLE_CONN_HANDLE_INVALID;
             g_is_ble_connected = false;
@@ -466,6 +515,42 @@ static void ble_evt_handler(ble_evt_t const *p_ble_evt, void *p_context) {
             memcpy(passkey, p_ble_evt->evt.gap_evt.params.passkey_display.passkey, BLE_GAP_PASSKEY_LEN);
             passkey[BLE_GAP_PASSKEY_LEN] = 0x00;
             NRF_LOG_INFO("=== PASSKEY: %s =====",   nrf_log_push(passkey));
+            // The static passkey must match the configured pairing key, otherwise the
+            // central rejects the PIN the user typed in ("incorrect PIN").
+            bool passkey_match = memcmp(p_ble_evt->evt.gap_evt.params.passkey_display.passkey,
+                                        settings_get_ble_connect_key(), BLE_PAIRING_KEY_LEN) == 0;
+            m_sec_diag.passkey_check = passkey_match ? BLE_SECURITY_PASSKEY_MATCH
+                                                     : BLE_SECURITY_PASSKEY_MISMATCH;
+            if (!passkey_match) {
+                NRF_LOG_WARNING("Displayed passkey does not match the configured pairing key");
+            }
+            sec_diag_set_state(BLE_SECURITY_STATE_PASSKEY_DISPLAY);
+        }
+        break;
+
+        case BLE_GAP_EVT_LESC_DHKEY_REQUEST:
+            // The DHKey itself is computed by nrf_ble_lesc; only record the progress here.
+            sec_diag_set_state(BLE_SECURITY_STATE_LESC_DHKEY);
+            break;
+
+        case BLE_GAP_EVT_AUTH_STATUS: {
+            uint8_t auth_status = p_ble_evt->evt.gap_evt.params.auth_status.auth_status;
+            NRF_LOG_INFO("Auth status: 0x%02x", auth_status);
+            m_sec_diag.auth_status = auth_status;
+            if (auth_status != BLE_GAP_SEC_STATUS_SUCCESS) {
+                sec_diag_set_state(BLE_SECURITY_STATE_FAILED);
+            }
+        }
+        break;
+
+        case BLE_GAP_EVT_CONN_SEC_UPDATE: {
+            ble_gap_conn_sec_mode_t const *p_mode =
+                &p_ble_evt->evt.gap_evt.params.conn_sec_update.conn_sec.sec_mode;
+            m_sec_diag.sec_mode  = p_mode->sm;
+            m_sec_diag.sec_level = p_mode->lv;
+            if (p_mode->lv >= 2) {
+                sec_diag_set_state(BLE_SECURITY_STATE_SECURED);
+            }
         }
         break;
 
@@ -728,6 +813,31 @@ void ble_main_radio_get_status(uint8_t status[BLE_RADIO_CONTROL_STATUS_SIZE]) {
     status[2] = g_is_ble_connected ? 1u : 0u;
 }
 
+void ble_main_security_get_status(uint8_t status[BLE_SECURITY_STATUS_SIZE]) {
+    ble_sec_diag_t diag;
+
+    CRITICAL_REGION_ENTER();
+    diag = m_sec_diag;
+    CRITICAL_REGION_EXIT();
+
+    status[0]  = BLE_SECURITY_STATUS_PROTOCOL_VERSION;
+    status[1]  = diag.state;
+    status[2]  = diag.disconnect_reason;
+    status[3]  = diag.auth_status;
+    status[4]  = diag.sec_mode;
+    status[5]  = diag.sec_level;
+    status[6]  = diag.pm_error_src;
+    status[7]  = diag.passkey_check;
+    status[8]  = (uint8_t)(diag.secure_err >> 24);
+    status[9]  = (uint8_t)(diag.secure_err >> 16);
+    status[10] = (uint8_t)(diag.secure_err >> 8);
+    status[11] = (uint8_t)(diag.secure_err);
+    status[12] = (uint8_t)(diag.pm_error >> 8);
+    status[13] = (uint8_t)(diag.pm_error);
+    status[14] = (uint8_t)(diag.event_count >> 8);
+    status[15] = (uint8_t)(diag.event_count);
+}
+
 /**@brief Function for handling Peer Manager events.
  *
  * @param[in] p_evt  Peer Manager event.
@@ -741,11 +851,18 @@ static void pm_evt_handler(pm_evt_t const *p_evt) {
 
     switch (p_evt->evt_id) {
         case PM_EVT_CONN_SEC_PARAMS_REQ:
+            sec_diag_set_state(BLE_SECURITY_STATE_PARAMS_REQUESTED);
             if (!ble_pairing_is_enabled()) {
                 ret_code_t err_code = pm_conn_sec_params_reply(
                     p_evt->conn_handle, NULL,
                     p_evt->params.conn_sec_params_req.p_context);
-                APP_ERROR_CHECK(err_code);
+                if (err_code != NRF_SUCCESS) {
+                    // Record the failure instead of resetting; the pairing attempt
+                    // then times out on the central side.
+                    NRF_LOG_WARNING("Pairing policy reply failed: 0x%08x", err_code);
+                    m_sec_diag.pm_error = (uint16_t)err_code;
+                    sec_diag_set_state(BLE_SECURITY_STATE_FAILED);
+                }
             }
             break;
         case PM_EVT_LOCAL_DB_CACHE_APPLIED:
@@ -753,6 +870,18 @@ static void pm_evt_handler(pm_evt_t const *p_evt) {
             break;
         case PM_EVT_CONN_SEC_SUCCEEDED:
             // p_evt->peer_id;
+            NRF_LOG_INFO("Connection security succeeded: conn=%u", p_evt->conn_handle);
+            sec_diag_set_state(BLE_SECURITY_STATE_SECURED);
+            break;
+
+        case PM_EVT_CONN_SEC_FAILED:
+            NRF_LOG_WARNING("Connection security failed: conn=%u, error=0x%04x, src=%u",
+                            p_evt->conn_handle,
+                            p_evt->params.conn_sec_failed.error,
+                            p_evt->params.conn_sec_failed.error_src);
+            m_sec_diag.pm_error     = p_evt->params.conn_sec_failed.error;
+            m_sec_diag.pm_error_src = p_evt->params.conn_sec_failed.error_src;
+            sec_diag_set_state(BLE_SECURITY_STATE_FAILED);
             break;
 
         case PM_EVT_PEERS_DELETE_SUCCEEDED:

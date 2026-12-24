@@ -3030,6 +3030,28 @@ static data_frame_tx_t *cmd_processor_system_reset(
     return data_frame_make(cmd, STATUS_SUCCESS, 0, NULL);
 }
 
+static data_frame_tx_t *cmd_processor_ble_security_get_status(
+    uint16_t cmd, uint16_t status, uint16_t length, uint8_t *data) {
+    if (!esp_uart_command_allowed(status) || length != 1u ||
+            data[0] != BLE_SECURITY_STATUS_PROTOCOL_VERSION) {
+        return data_frame_make(cmd, STATUS_PAR_ERR, 0, NULL);
+    }
+    uint8_t response[BLE_SECURITY_STATUS_SIZE];
+    ble_main_security_get_status(response);
+    return data_frame_make(cmd, STATUS_SUCCESS, sizeof(response), response);
+}
+
+static data_frame_tx_t *cmd_processor_usb_get_status(
+    uint16_t cmd, uint16_t status, uint16_t length, uint8_t *data) {
+    if (!esp_uart_command_allowed(status) || length != 1u ||
+            data[0] != USB_STATUS_PROTOCOL_VERSION) {
+        return data_frame_make(cmd, STATUS_PAR_ERR, 0, NULL);
+    }
+    uint8_t response[USB_STATUS_SIZE];
+    usb_main_get_status(response);
+    return data_frame_make(cmd, STATUS_SUCCESS, sizeof(response), response);
+}
+
 static cmd_data_map_t m_data_cmd_map[] = {
     {    DATA_CMD_NFC_FIDO_CONFIGURE,            NULL,                        cmd_processor_nfc_fido_configure,            NULL                   },
     {    DATA_CMD_NFC_FIDO_POLL,                 NULL,                        cmd_processor_nfc_fido_poll,                 NULL                   },
@@ -3041,6 +3063,8 @@ static cmd_data_map_t m_data_cmd_map[] = {
     {    DATA_CMD_BLE_HID_GET_STATUS,            NULL,                        cmd_processor_ble_hid_get_status,            NULL                   },
     {    DATA_CMD_BLE_RADIO_CONFIGURE,            NULL,                        cmd_processor_ble_radio_configure,            NULL                   },
     {    DATA_CMD_SYSTEM_RESET,                   NULL,                        cmd_processor_system_reset,                   NULL                   },
+    {    DATA_CMD_BLE_SECURITY_GET_STATUS,        NULL,                        cmd_processor_ble_security_get_status,        NULL                   },
+    {    DATA_CMD_USB_GET_STATUS,                 NULL,                        cmd_processor_usb_get_status,                 NULL                   },
     {    DATA_CMD_GET_APP_VERSION,              NULL,                        cmd_processor_get_app_version,               NULL                   },
     {    DATA_CMD_CHANGE_DEVICE_MODE,           NULL,                        cmd_processor_change_device_mode,            NULL                   },
     {    DATA_CMD_GET_DEVICE_MODE,              NULL,                        cmd_processor_get_device_mode,               NULL                   },

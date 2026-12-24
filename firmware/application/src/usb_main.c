@@ -8,6 +8,8 @@
 #include "app_usbd_core.h"
 #include "app_usbd_serial_num.h"
 #include "app_usbd_string_desc.h"
+#include "nrf_power.h"
+#include "nrfx_usbd.h"
 
 #define NRF_LOG_MODULE_NAME usb_cdc
 #include "nrf_log.h"
@@ -181,4 +183,18 @@ int fputc(int ch, FILE *f){
 
 bool is_usb_working(void) {
     return g_usb_port_opened;
+}
+
+void usb_main_get_status(uint8_t status[USB_STATUS_SIZE]) {
+    uint8_t vbus = 0;
+    if (nrf_power_usbregstatus_vbusdet_get()) {
+        vbus = nrf_power_usbregstatus_outrdy_get() ? 2u : 1u;
+    }
+
+    status[0] = USB_STATUS_PROTOCOL_VERSION;
+    status[1] = vbus;
+    status[2] = nrfx_usbd_is_enabled() ? 1u : 0u;
+    status[3] = nrfx_usbd_is_started() ? 1u : 0u;
+    status[4] = (uint8_t)app_usbd_core_state_get();
+    status[5] = g_usb_port_opened ? 1u : 0u;
 }
