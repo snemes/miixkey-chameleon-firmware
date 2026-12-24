@@ -26,9 +26,9 @@ override CURRENT_DEVICE_TYPE := ultra
 
 # Version fields for this source snapshot, including builds without Git metadata.
 # GIT_VERSION = <base>-<UTC build date YYYYMMDD>[-<short commit hash>[-dirty]]
-# e.g. miixkey-source-2026-12-07-20261223-827d932
+# e.g. miixkey-20261224-fbbd723
 MIIXKEY_DEFS_DIR := $(dir $(lastword $(MAKEFILE_LIST)))
-GIT_VERSION_BASE ?= miixkey-source-2026-12-07
+GIT_VERSION_BASE ?= miixkey
 BUILD_DATE := $(shell date -u +%Y%m%d)
 GIT_SHORT_HASH := $(shell git -C "$(MIIXKEY_DEFS_DIR)" rev-parse --short=7 HEAD 2>/dev/null)
 GIT_DIRTY := $(if $(GIT_SHORT_HASH),$(if $(shell git -C "$(MIIXKEY_DEFS_DIR)" status --porcelain --untracked-files=no 2>/dev/null),-dirty))
